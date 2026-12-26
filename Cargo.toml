@@ -29,7 +29,7 @@ description = "Native, read-only monitor for coding agents on macOS"
 authors = ["Khoa Pham"]
 license = "MIT"
 repository = "https://github.com/pbtkhoa/lumeter"
-exclude = ["/.cargo", "/.github", "/dist-workspace.toml", "/install.sh", "/tests/install_script.rs"]
+exclude = ["/.cargo", "/.github", "/assets/screenshots", "/dist-workspace.toml", "/install.sh", "/tests/install_script.rs"]
 
 [lints]
 workspace = true
