@@ -18,10 +18,13 @@ use scenarios::{Bench, Outcome};
 const USAGE: &str = "Usage: cargo xtask measure <phase>... [--runs N] [--size reference|ci] [--minutes M] [--hours H] [--lumeter PATH]\n\
 Phases: auto (sizes scan reread launch write rest replay otel queries), windows, leak24h, report,\n\
 or any single phase: sizes scan reread launch write rest replay otel queries\n\
---lumeter measures a built binary, such as the one in a draft release; its sizes are checked by the release job";
+--lumeter measures a built binary, such as the one in a draft release; its sizes are checked by the release job,\n\
+and queries times the query code of this checkout";
 const AUTO: [&str; 9] = [
     "sizes", "scan", "reread", "launch", "write", "rest", "replay", "otel", "queries",
 ];
+
+const FLAGS: [&str; 5] = ["--runs", "--size", "--minutes", "--hours", "--lumeter"];
 
 type Scenario = fn(&Bench, usize) -> Result<Outcome>;
 
@@ -34,17 +37,41 @@ struct Options {
     lumeter: Option<PathBuf>,
 }
 
-impl Options {
-    fn results_name(&self) -> String {
-        if self.lumeter.is_some() {
-            format!("{}-given", self.size)
-        } else {
-            self.size.clone()
+fn refuse_malformed_flags(args: &[String]) -> Result<()> {
+    for (index, arg) in args.iter().enumerate() {
+        if !arg.starts_with("--") {
+            continue;
+        }
+        if !FLAGS.contains(&arg.as_str()) {
+            bail!("unknown option {arg}");
+        }
+        if args
+            .get(index + 1)
+            .is_none_or(|value| value.is_empty() || value.starts_with("--"))
+        {
+            bail!("{arg} needs a value");
         }
     }
+    Ok(())
+}
+
+fn build_name(size: &str, lumeter: Option<&Path>) -> Result<String> {
+    let Some(lumeter) = lumeter else {
+        return Ok(size.to_string());
+    };
+    let output = Command::new("shasum")
+        .args(["-a", "256"])
+        .arg(lumeter)
+        .output()?;
+    let digest = String::from_utf8_lossy(&output.stdout);
+    let Some(short) = digest.get(..12).filter(|_| output.status.success()) else {
+        bail!("could not hash {}", lumeter.display());
+    };
+    Ok(format!("{size}-{short}"))
 }
 
 fn options(args: &[String]) -> Result<Options> {
+    refuse_malformed_flags(args)?;
     let value = |flag: &str| {
         args.iter()
             .position(|arg| arg == flag)
@@ -254,7 +281,7 @@ fn measure(options: &Options) -> Result<()> {
             .with_context(|| format!("finding {}", lumeter.display()))?;
         println!("Measuring {}", tools.lumeter.display());
     }
-    let name = options.results_name();
+    let name = build_name(&options.size, options.lumeter.as_deref())?;
     let mut results = Results::load(root.join(format!("results-{name}.json")));
     let only_report = options.phases.iter().all(|phase| phase == "report");
     if only_report {
@@ -262,7 +289,7 @@ fn measure(options: &Options) -> Result<()> {
         return Ok(());
     }
     let pristine = home::pristine(&tools, &root, &options.size)?;
-    let work = root.join(format!("work-{}", options.size));
+    let work = root.join(format!("work-{name}"));
     std::fs::create_dir_all(&work)?;
     let bench = Bench {
         tools: &tools,
@@ -323,6 +350,11 @@ mod tests {
         options(&args).expect("valid options")
     }
 
+    fn refusal(args: &[&str]) -> String {
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        options(&args).err().expect("refused options").to_string()
+    }
+
     #[test]
     fn auto_on_a_given_binary_leaves_the_sizes_to_the_release_job() {
         let options = parsed(&["auto", "--lumeter", "/draft/lumeter"]);
@@ -342,17 +374,40 @@ mod tests {
     }
 
     #[test]
-    fn a_given_binary_keeps_its_results_apart_from_the_local_build() {
-        assert_eq!(parsed(&["scan"]).results_name(), "reference");
+    fn a_malformed_option_is_refused_instead_of_measuring_the_local_build() {
+        assert_eq!(refusal(&["auto", "--lumeter"]), "--lumeter needs a value");
         assert_eq!(
-            parsed(&["scan", "--lumeter", "/draft/lumeter"]).results_name(),
-            "reference-given"
+            refusal(&["auto", "--lumeter", "--runs", "1"]),
+            "--lumeter needs a value"
+        );
+        assert_eq!(
+            refusal(&["auto", "--lumeter=/draft/lumeter"]),
+            "unknown option --lumeter=/draft/lumeter"
         );
     }
 
     #[test]
     fn asking_for_the_sizes_of_a_given_binary_is_refused() {
-        let args = ["sizes", "--lumeter", "/draft/lumeter"].map(String::from);
-        assert!(options(&args).is_err());
+        assert_eq!(
+            refusal(&["sizes", "--lumeter", "/draft/lumeter"]),
+            "the release job checks the sizes of a given binary"
+        );
+    }
+
+    #[test]
+    fn each_given_binary_keeps_its_results_apart() {
+        let folder = tempfile::tempdir().expect("temp folder");
+        let first = folder.path().join("first");
+        let second = folder.path().join("second");
+        std::fs::write(&first, "draft 1").expect("write first");
+        std::fs::write(&second, "draft 2").expect("write second");
+
+        let local = build_name("reference", None).expect("local name");
+        let first = build_name("reference", Some(&first)).expect("first name");
+        let second = build_name("reference", Some(&second)).expect("second name");
+
+        assert_eq!(local, "reference");
+        assert!(first.starts_with("reference-"));
+        assert_ne!(first, second);
     }
 }
