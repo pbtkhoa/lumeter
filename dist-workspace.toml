@@ -1,0 +1,12 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+packages = ["lumeter"]
+targets = ["aarch64-apple-darwin"]
+precise-builds = true
+hosting = "github"
+installers = ["homebrew"]
+include = ["assets/bundle/Info.plist", "assets/icons/Lumeter.icns"]
+source-tarball = false

@@ -1,0 +1,70 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v[0-9]+.[0-9]+.[0-9]+*"
+
+permissions:
+  contents: read
+
+concurrency: release-${{ github.ref }}
+
+env:
+  MACOSX_DEPLOYMENT_TARGET: "14.0"
+  DIST_URL: https://github.com/axodotdev/cargo-dist/releases/download/v0.34.0/cargo-dist-aarch64-apple-darwin.tar.xz
+  DIST_SHA256: d1eec30e63eed23e5a5bd48fe96eae314799811bffca254ec1d2264638ba1890
+
+jobs:
+  draft:
+    name: Build the draft release
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Refuse a tag that already has a release
+        run: |
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::$TAG already has a release. Delete the draft before running this again."
+            exit 1
+          fi
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Install dist
+        run: |
+          curl -fsSL "$DIST_URL" -o "$RUNNER_TEMP/dist.tar.xz"
+          echo "$DIST_SHA256  $RUNNER_TEMP/dist.tar.xz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/dist"
+          tar -xf "$RUNNER_TEMP/dist.tar.xz" --strip-components 1 -C "$RUNNER_TEMP/dist"
+          echo "$RUNNER_TEMP/dist" >> "$GITHUB_PATH"
+      - name: Build the tarball and the formula
+        run: cargo xtask package "$TAG"
+      - name: Install the formula from the new tarball
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        run: |
+          brew tap-new --no-git lumeter/check
+          brew trust --tap lumeter/check
+          sed "s|url \"https://.*/|url \"file://$PWD/target/distrib/|" target/distrib/lumeter.rb \
+            > "$(brew --repository lumeter/check)/Formula/lumeter.rb"
+          brew install lumeter/check/lumeter
+          brew test lumeter/check/lumeter
+      - name: Create the draft
+        run: |
+          prerelease=()
+          if [[ "$TAG" == *-* ]]; then
+            prerelease=(--prerelease)
+          fi
+          gh release create "$TAG" --draft --verify-tag --generate-notes \
+            --title "Lumeter ${TAG#v}" ${prerelease[@]+"${prerelease[@]}"} \
+            target/distrib/lumeter-aarch64-apple-darwin.tar.xz \
+            target/distrib/lumeter-aarch64-apple-darwin.tar.xz.sha256 \
+            target/distrib/lumeter.rb

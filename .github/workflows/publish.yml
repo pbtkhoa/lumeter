@@ -1,0 +1,69 @@
+name: Publish
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency: publish
+
+env:
+  TAG: ${{ github.event.release.tag_name }}
+  DRY_RUN: ${{ github.event.release.prerelease || contains(github.event.release.tag_name, '-') }}
+
+jobs:
+  formula:
+    name: Update the Homebrew formula
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Check the formula against the published tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern lumeter.rb --pattern '*.tar.xz'
+          digest="$(shasum -a 256 lumeter-aarch64-apple-darwin.tar.xz | cut -d ' ' -f 1)"
+          grep -F "sha256 \"$digest\"" lumeter.rb
+          grep -F "/releases/download/$TAG/" lumeter.rb
+      - name: Push the formula to the tap
+        if: env.DRY_RUN == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          gh auth setup-git
+          git clone --depth 1 https://github.com/pbtkhoa/homebrew-tap.git tap
+          mkdir -p tap/Formula
+          cp lumeter.rb tap/Formula/lumeter.rb
+          cd tap
+          git add Formula/lumeter.rb
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "lumeter ${TAG#v}"
+          git push
+
+  crate:
+    name: Publish the crate
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.release.tag_name }}
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Package without publishing
+        if: env.DRY_RUN == 'true'
+        run: cargo publish --locked --package lumeter --dry-run
+      - name: Publish to crates.io
+        if: env.DRY_RUN == 'false'
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked --package lumeter

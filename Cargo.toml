@@ -1,0 +1,84 @@
+[workspace]
+members = [
+    ".",
+    "xtask",
+    "tools/fakeindex",
+    "tools/fakelog",
+    "tools/replay",
+]
+resolver = "3"
+
+[workspace.lints.rust]
+future_incompatible = "warn"
+nonstandard_style = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = 10 }
+redundant_clone = { level = "deny", priority = 9 }
+manual_while_let_some = { level = "deny", priority = 4 }
+pedantic = { level = "warn", priority = 3 }
+missing_errors_doc = { level = "allow", priority = 11 }
+missing_panics_doc = { level = "allow", priority = 11 }
+
+[package]
+name = "lumeter"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+description = "Native, read-only monitor for coding agents on macOS"
+authors = ["Khoa Pham"]
+license = "MIT"
+repository = "https://github.com/pbtkhoa/lumeter"
+exclude = ["/.cargo", "/.github", "/dist-workspace.toml", "/install.sh", "/tests/install_script.rs"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["gui"]
+gui = [
+    "dep:tray-icon",
+    "dep:winit",
+    "dep:egui",
+    "dep:egui-winit",
+    "dep:egui-wgpu",
+    "dep:wgpu",
+    "dep:objc2",
+    "dep:objc2-app-kit",
+    "dep:objc2-foundation",
+    "dep:egui_system_font_provider",
+    "dep:rfd",
+]
+
+[dependencies]
+thiserror = "2"
+anyhow = "1"
+rusqlite = { version = "0.33", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+serde_json = { version = "1", features = ["raw_value", "preserve_order"] }
+memchr = "2"
+ruzstd = { version = "0.9", default-features = false, features = ["std"] }
+chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
+unicode-segmentation = "1.12"
+tray-icon = { version = "0.26", optional = true }
+winit = { version = "0.30", optional = true }
+egui = { version = "0.37", optional = true }
+egui_system_font_provider = { version = "0.37", optional = true }
+egui-winit = { version = "0.37", features = ["accesskit"], optional = true }
+egui-wgpu = { version = "0.37", optional = true }
+wgpu = { version = "30", optional = true }
+notify = { version = "9.0.0", default-features = false, features = ["macos_fsevent"] }
+libc = "0.2"
+rfd = { version = "0.18", optional = true }
+objc2 = { version = "0.6", optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSImage", "NSRunningApplication"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData"], optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+ruzstd = "0.9"
+
+[profile.dist]
+inherits = "release"
+strip = "symbols"

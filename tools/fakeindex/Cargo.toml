@@ -1,0 +1,16 @@
+[package]
+name = "fakeindex"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.0"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+lumeter = { path = "../..", default-features = false }
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std", "clock"] }
+rusqlite = { version = "0.33", features = ["bundled"] }
+serde_json = "1"
