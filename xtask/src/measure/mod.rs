@@ -15,9 +15,10 @@ pub use app::megabytes;
 pub use budget::ceiling;
 use scenarios::{Bench, Outcome};
 
-const USAGE: &str = "Usage: cargo xtask measure <phase>... [--runs N] [--size reference|ci] [--minutes M] [--hours H]\n\
+const USAGE: &str = "Usage: cargo xtask measure <phase>... [--runs N] [--size reference|ci] [--minutes M] [--hours H] [--lumeter PATH]\n\
 Phases: auto (sizes scan reread launch write rest replay otel queries), windows, leak24h, report,\n\
-or any single phase: sizes scan reread launch write rest replay otel queries";
+or any single phase: sizes scan reread launch write rest replay otel queries\n\
+--lumeter measures a built binary, such as the one in a draft release; its sizes are checked by the release job";
 const AUTO: [&str; 9] = [
     "sizes", "scan", "reread", "launch", "write", "rest", "replay", "otel", "queries",
 ];
@@ -30,6 +31,17 @@ struct Options {
     size: String,
     minutes: f64,
     hours: f64,
+    lumeter: Option<PathBuf>,
+}
+
+impl Options {
+    fn results_name(&self) -> String {
+        if self.lumeter.is_some() {
+            format!("{}-given", self.size)
+        } else {
+            self.size.clone()
+        }
+    }
 }
 
 fn options(args: &[String]) -> Result<Options> {
@@ -39,6 +51,7 @@ fn options(args: &[String]) -> Result<Options> {
             .and_then(|index| args.get(index + 1))
             .cloned()
     };
+    let lumeter = value("--lumeter").map(PathBuf::from);
     let mut phases = Vec::new();
     let mut skip = false;
     for arg in args {
@@ -51,7 +64,13 @@ fn options(args: &[String]) -> Result<Options> {
             continue;
         }
         if arg == "auto" {
-            phases.extend(AUTO.iter().map(ToString::to_string));
+            phases.extend(
+                AUTO.iter()
+                    .filter(|phase| lumeter.is_none() || **phase != "sizes")
+                    .map(ToString::to_string),
+            );
+        } else if arg == "sizes" && lumeter.is_some() {
+            bail!("the release job checks the sizes of a given binary");
         } else {
             phases.push(arg.clone());
         }
@@ -65,6 +84,7 @@ fn options(args: &[String]) -> Result<Options> {
         size: value("--size").unwrap_or_else(|| "reference".to_string()),
         minutes: value("--minutes").map_or(Ok(10.0), |minutes| minutes.parse())?,
         hours: value("--hours").map_or(Ok(24.0), |hours| hours.parse())?,
+        lumeter,
     })
 }
 
@@ -187,9 +207,9 @@ fn conditions() -> Value {
     })
 }
 
-fn report(results: &Results, size: &str, root: &Path) -> String {
+fn report(results: &Results, name: &str, root: &Path) -> String {
     let table = budget::table(&results.rows());
-    let path = root.join(format!("report-{size}.md"));
+    let path = root.join(format!("report-{name}.md"));
     let _ = std::fs::write(&path, &table);
     table
 }
@@ -227,11 +247,18 @@ fn measure(options: &Options) -> Result<()> {
     let target = workspace().join("target");
     let root = target.join("measure");
     std::fs::create_dir_all(&root)?;
-    let tools = home::Tools::in_release(&target);
-    let mut results = Results::load(root.join(format!("results-{}.json", options.size)));
+    let mut tools = home::Tools::in_release(&target);
+    if let Some(lumeter) = &options.lumeter {
+        tools.lumeter = lumeter
+            .canonicalize()
+            .with_context(|| format!("finding {}", lumeter.display()))?;
+        println!("Measuring {}", tools.lumeter.display());
+    }
+    let name = options.results_name();
+    let mut results = Results::load(root.join(format!("results-{name}.json")));
     let only_report = options.phases.iter().all(|phase| phase == "report");
     if only_report {
-        println!("{}", report(&results, &options.size, &root));
+        println!("{}", report(&results, &name, &root));
         return Ok(());
     }
     let pristine = home::pristine(&tools, &root, &options.size)?;
@@ -247,7 +274,7 @@ fn measure(options: &Options) -> Result<()> {
         match phase.as_str() {
             "report" => {}
             "leak24h" => {
-                let detail_path = root.join(format!("leak24h-{}.json", options.size));
+                let detail_path = root.join(format!("leak24h-{name}.json"));
                 let outcome = scenarios::leak_24h(&bench, options.hours, |detail| {
                     let _ = std::fs::write(&detail_path, detail.to_string());
                 })?;
@@ -266,7 +293,7 @@ fn measure(options: &Options) -> Result<()> {
             other => run_phase(&bench, other, options.runs, &mut results)?,
         }
     }
-    println!("{}", report(&results, &options.size, &root));
+    println!("{}", report(&results, &name, &root));
     Ok(())
 }
 
@@ -284,5 +311,48 @@ pub fn run(args: &[String]) {
     if let Err(error) = measure(&options) {
         eprintln!("measure: {error:#}");
         exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parsed(args: &[&str]) -> Options {
+        let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+        options(&args).expect("valid options")
+    }
+
+    #[test]
+    fn auto_on_a_given_binary_leaves_the_sizes_to_the_release_job() {
+        let options = parsed(&["auto", "--lumeter", "/draft/lumeter"]);
+        assert_eq!(
+            options.lumeter.as_deref(),
+            Some(Path::new("/draft/lumeter"))
+        );
+        assert!(!options.phases.iter().any(|phase| phase == "sizes"));
+        assert!(options.phases.iter().any(|phase| phase == "scan"));
+    }
+
+    #[test]
+    fn auto_on_the_local_build_measures_the_sizes() {
+        let options = parsed(&["auto"]);
+        assert_eq!(options.lumeter, None);
+        assert_eq!(options.phases, AUTO);
+    }
+
+    #[test]
+    fn a_given_binary_keeps_its_results_apart_from_the_local_build() {
+        assert_eq!(parsed(&["scan"]).results_name(), "reference");
+        assert_eq!(
+            parsed(&["scan", "--lumeter", "/draft/lumeter"]).results_name(),
+            "reference-given"
+        );
+    }
+
+    #[test]
+    fn asking_for_the_sizes_of_a_given_binary_is_refused() {
+        let args = ["sizes", "--lumeter", "/draft/lumeter"].map(String::from);
+        assert!(options(&args).is_err());
     }
 }
